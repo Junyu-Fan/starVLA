@@ -31,7 +31,7 @@ datasets:
     per_device_batch_size: 1
     load_all_data_for_training: true
     video_backend: torchvision_av
-    obs_image_size: 224
+    obs_image_size: [224, 224]
     # UniModVLA 2026-06-18: opt-in force path. These keys are normalized by
     # LiberoForceDataConfig and packed into sample["force"].
     include_force: true
