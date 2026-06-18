@@ -1413,6 +1413,43 @@ class LeRobotSingleDataset(Dataset):
                 state = np.concatenate(state, axis=1).astype(np.float16)
                 sample["state"] = state
 
+        # UniModVLA 2026-06-18: optional force/torque packing for force-aware
+        # models. Default-off; existing datasets only hit this when
+        # datasets.vla_data.include_force=true.
+        if self.data_cfg is not None and self.data_cfg.get("include_force", False) not in ["False", False]:
+            configured_force_keys = self.data_cfg.get("force_keys", None)
+            if configured_force_keys is None:
+                configured_force_keys = [
+                    key for key in ("state.eef_force", "state.eef_torque")
+                    if key in self.modality_keys.get("state", [])
+                ]
+            force = []
+            missing_force_keys = []
+            for force_key in list(configured_force_keys):
+                if force_key not in data:
+                    missing_force_keys.append(force_key)
+                    continue
+                value = data[force_key]
+                if isinstance(value, torch.Tensor):
+                    value = value.detach().cpu().numpy()
+                force.append(value)
+            if not force:
+                import warnings
+                warnings.warn(
+                    "include_force=True but no configured force keys were found. "
+                    f"Configured keys: {list(configured_force_keys)}",
+                    stacklevel=2,
+                )
+            else:
+                if missing_force_keys:
+                    import warnings
+                    warnings.warn(
+                        f"include_force=True but missing force keys: {missing_force_keys}. "
+                        "Packing the available force keys only.",
+                        stacklevel=2,
+                    )
+                sample["force"] = np.concatenate(force, axis=1).astype(np.float16)
+
         return sample
 
     def get_step_data(self, trajectory_id: int, base_index: int) -> dict:

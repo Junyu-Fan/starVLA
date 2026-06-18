@@ -257,6 +257,18 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
             if action_config.state_dim
             else None
         )
+        # UniModVLA 2026-06-18: optional force/torque condition token.
+        # Default-off: old configs have no force_dim, so no extra params or path are used.
+        self.force_dim = int(action_config.get("force_dim", 0) or 0)
+        self.force_encoder = (
+            MLP(
+                input_dim=self.force_dim,
+                hidden_dim=int(action_config.get("force_encoder_hidden_dim", 1024) or 1024),
+                output_dim=self.input_embedding_dim,
+            )
+            if self.force_dim > 0
+            else None
+        )
 
         self.action_encoder = ActionEncoder(
             action_dim=action_config.action_dim,
@@ -278,6 +290,23 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
         self.num_timestep_buckets = action_config.num_timestep_buckets
         self.config = action_config
 
+    def _encode_condition_tokens(
+        self,
+        state: torch.Tensor = None,
+        force: torch.Tensor = None,
+    ) -> list[torch.Tensor]:
+        """Encode optional low-dimensional condition streams as DiT tokens."""
+        condition_tokens = []
+        if state is not None:
+            if self.state_encoder is None:
+                raise ValueError("Received state but action_model.state_dim is not configured.")
+            condition_tokens.append(self.state_encoder(state))
+        if force is not None:
+            if self.force_encoder is None:
+                raise ValueError("Received force but action_model.force_dim is not configured.")
+            condition_tokens.append(self.force_encoder(force))
+        return condition_tokens
+
     def sample_time(self, batch_size, device, dtype):
         sample = self.beta_dist.sample([batch_size]).to(device, dtype=dtype)
         return (self.config.noise_s - sample) / self.config.noise_s
@@ -290,6 +319,7 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
         vl_embs_list: list,
         actions: torch.Tensor,
         state: torch.Tensor = None,
+        force: torch.Tensor = None,
         encoder_attention_mask=None,
     ):
         """
@@ -312,8 +342,7 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
         t_discretized = (t[:, 0, 0] * self.num_timestep_buckets).long()
         action_features = self.action_encoder(noisy_trajectory, t_discretized)
 
-        # Embed state
-        state_features = self.state_encoder(state) if state is not None else None
+        condition_tokens = self._encode_condition_tokens(state=state, force=force)
 
         # Maybe add position embedding.
         if self.config.add_pos_embed:
@@ -323,11 +352,7 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
 
         # state and action embedding along sequence dimension.
         future_tokens = self.future_tokens.weight.unsqueeze(0).expand(B, -1, -1)
-        sa_embs = (
-            torch.cat((state_features, future_tokens, action_features), dim=1)
-            if state_features is not None
-            else torch.cat((future_tokens, action_features), dim=1)
-        )
+        sa_embs = torch.cat(condition_tokens + [future_tokens, action_features], dim=1)
 
         # Encode timesteps
         temb = self.model.timestep_encoder(t_discretized)
@@ -355,6 +380,7 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
         self,
         vl_embs_list: list,
         state: torch.Tensor = None,
+        force: torch.Tensor = None,
         encoder_attention_mask=None,
     ) -> torch.Tensor:
         # Set initial actions as the sampled noise.
@@ -369,7 +395,7 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
         num_steps = self.num_inference_timesteps
         dt = 1.0 / num_steps
 
-        state_features = self.state_encoder(state) if state is not None else None
+        condition_tokens = self._encode_condition_tokens(state=state, force=force)
 
         # Run denoising steps.
         for t in range(num_steps):
@@ -389,11 +415,7 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
                 action_features = action_features + pos_embs
 
             future_tokens = self.future_tokens.weight.unsqueeze(0).expand(batch_size, -1, -1)
-            sa_embs = (
-                torch.cat((state_features, future_tokens, action_features), dim=1)
-                if state_features is not None
-                else torch.cat((future_tokens, action_features), dim=1)
-            )
+            sa_embs = torch.cat(condition_tokens + [future_tokens, action_features], dim=1)
 
             # Encode timestep
             temb = self.model.timestep_encoder(timesteps_tensor)

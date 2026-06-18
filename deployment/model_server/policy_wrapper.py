@@ -83,12 +83,13 @@ class PolicyServerWrapper:
             self._default_unnorm_key = default_proc.unnorm_key
             logging.info(
                 "PolicyServerWrapper ready: action_chunk_size=%d, default_unnorm_key=%s, "
-                "available_unnorm_keys=%s, action_keys=%s, state_keys=%s",
+                "available_unnorm_keys=%s, action_keys=%s, state_keys=%s, force_keys=%s",
                 self._action_chunk_size,
                 default_proc.unnorm_key,
                 default_proc.available_unnorm_keys,
                 default_proc.action_keys,
                 default_proc.state_keys,
+                default_proc.force_keys,
             )
         else:
             logging.info(
@@ -121,7 +122,29 @@ class PolicyServerWrapper:
             proc = self._get_processor(self._default_unnorm_key)
             base["action_keys"] = proc.action_keys
             base["state_keys"] = proc.state_keys
+            base["force_keys"] = proc.force_keys
         return base
+
+    def _normalize_optional_inputs(
+        self,
+        examples: List[dict],
+        proc: PolicyNormProcessor,
+    ) -> List[dict]:
+        """Normalize optional raw low-dimensional inputs before model inference."""
+        if not proc.force_keys:
+            return examples
+
+        # UniModVLA 2026-06-18: force-aware LIBERO eval sends raw MuJoCO
+        # wrench. Match training by applying checkpoint-local q99 stats here.
+        normalized_examples = []
+        for example in examples:
+            if "force" not in example:
+                normalized_examples.append(example)
+                continue
+            normalized_example = dict(example)
+            normalized_example["force"] = proc.apply_force(example["force"]).astype(np.float32)
+            normalized_examples.append(normalized_example)
+        return normalized_examples
 
     def predict_action(
         self,
@@ -152,6 +175,7 @@ class PolicyServerWrapper:
                 )
         proc = self._get_processor(effective_key)
 
+        examples = self._normalize_optional_inputs(examples, proc)
         out = self._framework.predict_action(examples=examples, **kwargs)
         normalized = np.asarray(out["normalized_actions"])  # (B, T, D)
 

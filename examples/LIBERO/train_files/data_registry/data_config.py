@@ -64,8 +64,56 @@ class Libero4in1DataConfig:
         ])
 
 
+class LiberoForceDataConfig(Libero4in1DataConfig):
+    """LIBERO + UniModVLA force/torque keys.
+
+    UniModVLA 2026-06-18: this registry entry is opt-in via
+    data_mix=libero_spatial_force.  It leaves the original libero_franka /
+    libero_spatial path unchanged, and exposes a normalized 6D end-effector
+    wrench for QwenPI_v3_Force.
+    """
+
+    force_keys = [
+        "state.eef_force",
+        "state.eef_torque",
+    ]
+    force_key_dims = {
+        "state.eef_force": 3,
+        "state.eef_torque": 3,
+    }
+    state_keys = Libero4in1DataConfig.state_keys + force_keys
+    state_key_dims = {
+        **{key: 1 for key in Libero4in1DataConfig.state_keys},
+        **force_key_dims,
+    }
+
+    def transform(self):
+        return ComposedModalityTransform(transforms=[
+            StateActionToTensor(apply_to=self.action_keys + self.force_keys),
+            StateActionTransform(
+                apply_to=self.force_keys,
+                normalization_modes={
+                    "state.eef_force": "q99",
+                    "state.eef_torque": "q99",
+                },
+            ),
+            StateActionTransform(
+                apply_to=self.action_keys,
+                normalization_modes={
+                    "action.x": "min_max",
+                    "action.y": "min_max",
+                    "action.z": "min_max",
+                    "action.roll": "min_max",
+                    "action.pitch": "min_max",
+                    "action.yaw": "min_max",
+                },
+            ),
+        ])
+
+
 ROBOT_TYPE_CONFIG_MAP = {
     "libero_franka": Libero4in1DataConfig(),
+    "libero_franka_force": LiberoForceDataConfig(),
 }
 
 
@@ -88,6 +136,12 @@ DATASET_NAMED_MIXTURES = {
         ("libero_goal_no_noops_1.0.0_lerobot", 1.0, "libero_franka"),
         ("libero_spatial_no_noops_1.0.0_lerobot", 1.0, "libero_franka"),
         ("libero_10_no_noops_1.0.0_lerobot", 1.0, "libero_franka"),
+    ],
+    "libero_spatial": [
+        ("libero_spatial_no_noops_1.0.0_lerobot", 1.0, "libero_franka"),
+    ],
+    "libero_spatial_force": [
+        ("libero_spatial_no_noops_1.0.0_lerobot", 1.0, "libero_franka_force"),
     ],
     "libero_goal": [
         ("libero_goal_no_noops_1.0.0_lerobot", 1.0, "libero_franka"),

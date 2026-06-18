@@ -281,6 +281,9 @@ class PolicyNormProcessor:
         self._data_config = ROBOT_TYPE_CONFIG_MAP[robot_type]
         self._action_keys: List[str] = list(self._data_config.action_keys)
         self._state_keys: List[str] = list(getattr(self._data_config, "state_keys", []))
+        # UniModVLA 2026-06-18: optional force keys are normalized through the
+        # same state transform metadata, but only force-aware DataConfigs define them.
+        self._force_keys: List[str] = list(getattr(self._data_config, "force_keys", []))
 
         # 2) Build training-time transform pipeline.
         transform = self._data_config.transform()
@@ -319,12 +322,13 @@ class PolicyNormProcessor:
 
         logger.info(
             "PolicyNormProcessor ready: robot_type=%s, unnorm_key=%s, "
-            "action_keys=%s (dims=%s), state_keys=%s",
+            "action_keys=%s (dims=%s), state_keys=%s, force_keys=%s",
             robot_type,
             unnorm_key,
             self._action_keys,
             [self._action_key_dims[k] for k in self._action_keys],
             self._state_keys,
+            self._force_keys,
         )
 
     # ------------------------------------------------------------------
@@ -339,6 +343,10 @@ class PolicyNormProcessor:
         return list(self._state_keys)
 
     @property
+    def force_keys(self) -> List[str]:
+        return list(self._force_keys)
+
+    @property
     def unnorm_key(self) -> str:
         return self._unnorm_key
 
@@ -349,6 +357,57 @@ class PolicyNormProcessor:
     @property
     def transform(self) -> ComposedModalityTransform:
         return self._transform
+
+    # ------------------------------------------------------------------
+    # Forward path for optional low-dimensional observations
+    # ------------------------------------------------------------------
+    def apply_state_like(self, values: np.ndarray, keys: Sequence[str]) -> np.ndarray:
+        """Normalize a flat state-like array using training-time transforms.
+
+        Args:
+            values: shape ``(T, D)`` or ``(D,)`` where ``D`` is the sum of
+                ``state_key_dims`` for ``keys``.
+            keys: ordered full state keys, e.g.
+                ``["state.eef_force", "state.eef_torque"]``.
+        """
+        values = np.asarray(values, dtype=np.float32)
+        if values.ndim == 1:
+            values = values[None, :]
+        if values.ndim != 2:
+            raise ValueError(f"Expected (T, D) or (D,), got shape {values.shape}")
+
+        data: Dict[str, np.ndarray] = {}
+        cursor = 0
+        for full_key in keys:
+            if full_key not in self._state_key_dims:
+                raise KeyError(
+                    f"{full_key!r} is not in state_key_dims. "
+                    f"state_keys={self._state_keys}, state_key_dims={self._state_key_dims}"
+                )
+            dim_k = self._state_key_dims[full_key]
+            data[full_key] = values[..., cursor : cursor + dim_k]
+            cursor += dim_k
+
+        if cursor != values.shape[-1]:
+            raise ValueError(
+                f"Sum of requested key dims ({cursor}) != values dim ({values.shape[-1]}). "
+                f"keys={list(keys)}"
+            )
+
+        out = self._transform.apply(data)
+        parts: List[np.ndarray] = []
+        for full_key in keys:
+            v = out[full_key]
+            if isinstance(v, torch.Tensor):
+                v = v.detach().cpu().numpy()
+            parts.append(np.asarray(v, dtype=np.float32))
+        return np.concatenate(parts, axis=-1)
+
+    def apply_force(self, force: np.ndarray) -> np.ndarray:
+        """Normalize raw 6D force/torque for force-aware policies."""
+        if not self._force_keys:
+            raise ValueError("This checkpoint/DataConfig does not define force_keys.")
+        return self.apply_state_like(force, self._force_keys)
 
     # ------------------------------------------------------------------
     # Inverse path (model output → env action)

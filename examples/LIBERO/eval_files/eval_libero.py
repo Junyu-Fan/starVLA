@@ -18,6 +18,8 @@ from examples.LIBERO.eval_files.model2libero_interface import ModelClient
 
 LIBERO_DUMMY_ACTION = [0.0] * 6 + [-1.0]
 LIBERO_ENV_RESOLUTION = 256  # resolution used to render training data
+LIBERO_FORCE_SENSOR = "gripper0_force_ee"
+LIBERO_TORQUE_SENSOR = "gripper0_torque_ee"
 
 
 def _binarize_gripper_open(open_val: np.ndarray | float) -> np.ndarray:
@@ -57,6 +59,12 @@ class Args:
     post_process_action: bool = True
 
     job_name: str = "test"
+
+    # UniModVLA 2026-06-18: default-off realtime force/torque input.
+    # Enable only for checkpoints trained with QwenPI_v3_Force + include_force.
+    use_force: bool = False
+    force_sensor_name: str = LIBERO_FORCE_SENSOR
+    torque_sensor_name: str = LIBERO_TORQUE_SENSOR
 
 
 def eval_libero(args: Args) -> None:
@@ -168,6 +176,11 @@ def eval_libero(args: Args) -> None:
                     "image": [observation["observation.primary"][0], observation["observation.wrist_image"][0]],
                     "lang": observation["instruction"][0],
                 }
+                if args.use_force:
+                    eef_force = _read_sensor_by_name(env.sim, args.force_sensor_name)
+                    eef_torque = _read_sensor_by_name(env.sim, args.torque_sensor_name)
+                    eef_wrench = np.concatenate([eef_force, eef_torque], axis=0).astype(np.float32)
+                    example_dict["force"] = np.expand_dims(eef_wrench, axis=0)
 
                 start_time = time.time()
 
@@ -250,6 +263,14 @@ def _get_libero_env(task, resolution, seed):
     env = OffScreenRenderEnv(**env_args)
     env.seed(seed)  # IMPORTANT: seed seems to affect object positions even when using fixed initial state
     return env, task_description
+
+
+def _read_sensor_by_name(sim, name):
+    """Read one MuJoCo sensor vector by name."""
+    sensor_id = sim.model.sensor_name2id(name)
+    address = sim.model.sensor_adr[sensor_id]
+    dimension = sim.model.sensor_dim[sensor_id]
+    return np.asarray(sim.data.sensordata[address : address + dimension], dtype=np.float32)
 
 
 def _quat2axisangle(quat):
